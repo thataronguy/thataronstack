@@ -1,0 +1,6 @@
+{
+  "name": "thataronstack",
+  "version": "0.2.0",
+  "description": "A Claude Code build workflow: build, verify, review, PR, deploy and cleanup. new-app, feature and fix entry points with forked phase skills, hooks and scripts",
+  "author": { "name": "thataronguy" }
+}
