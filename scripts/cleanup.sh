@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Remove merged+clean worktrees, merged branches, stale build dirs, unavailable simulators.
-# Never touches anything with uncommitted, untracked or unpushed work. Prints a short report.
+# Never touches anything with uncommitted, untracked or unpushed work, a worktree made in the last 2 hours,
+# or one a running Claude session or T3 thread is using. Prints a short report.
 source "$(dirname "$0")/lib.sh"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "cleanup: not a git repo"; exit 0; }
 main_wt=$(git worktree list --porcelain | awk 'NR==1 {print $2}')
@@ -23,12 +24,23 @@ merged() {
 claude_cwds=$(pids=$(pgrep -x claude | paste -sd, -); [ -n "$pids" ] && lsof -a -d cwd -p "$pids" -Fn 2>/dev/null | sed -n 's/^n//p')
 in_use() { printf '%s\n' "$claude_cwds" | grep -q "^$1\(/\|\$\)"; }
 
+# Worktrees owned by a running T3 thread (T3's own records, read-only). If they can't be read, keep every worktree.
+t3db="${T3_STATE_DB:-$HOME/.t3/userdata/statev2.sqlite}"; t3_paths=""; t3_unknown=""
+[ -f "$t3db" ] && { t3_paths=$(sqlite3 -readonly "$t3db" "select json_extract(payload_json, '$.worktreePath') from orchestration_v2_projection_threads t
+  where deleted_at is null and (exists (select 1 from orchestration_v2_projection_provider_threads p where p.thread_id = t.thread_id and p.status = 'active')
+    or exists (select 1 from orchestration_v2_projection_runs r where r.thread_id = t.thread_id and r.status = 'running'))" 2>/dev/null) || t3_unknown=1; }
+# Made in the last 2 hours? A brand-new worktree sits at main, so it looks merged.
+is_new() { [ -n "$(find "$1/.git" -maxdepth 0 -mmin -120 2>/dev/null)" ]; }
+
 # --- worktrees ---
 while IFS=$'\t' read -r path sha branch locked; do
   [ "$path" = "$main_wt" ] && continue
   name=${path#"$main_wt"/}
   [ -d "$path" ] || continue
   in_use "$path" && { kept+=("$name: Claude session still running in it"); continue; }
+  is_new "$path" && { kept+=("$name: made less than 2 hours ago"); continue; }
+  [ -n "$t3_unknown" ] && { kept+=("$name: could not read T3's threads"); continue; }
+  printf '%s\n' "$t3_paths" | grep -qxF "$path" && { kept+=("$name: a running T3 thread owns it"); continue; }
   if [ -n "$(git -C "$path" status --porcelain 2>/dev/null | head -1)" ]; then kept+=("$name: uncommitted changes"); continue; fi
   if ! merged "$branch" "$sha"; then
     ahead=$(git -C "$path" rev-list --count '@{u}..HEAD' 2>/dev/null || echo "no upstream")
